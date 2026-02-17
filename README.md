@@ -81,6 +81,196 @@ A smart airport ride pooling backend system that groups passengers into shared c
 - **R-tree (PostGIS GIST)**: For efficient spatial indexing
 - **Priority ordering**: Pools sorted by score for greedy assignment
 
+## Low Level Design
+
+### Class Diagram
+
+```
+┌─────────────────────────────────────────────────────────────────────────────────┐
+│                                   CONTROLLERS                                    │
+├─────────────────┬─────────────────┬─────────────────┬─────────────────┬─────────┤
+│ PassengerCtrl   │ CabController   │ RideRequestCtrl │ PoolController  │PricingC │
+│ ─────────────   │ ─────────────   │ ───────────────  │ ──────────────  │─────────│
+│ +create()       │ +register()     │ +create()       │ +getPool()      │+estimate│
+│ +getById()      │ +getAvailable() │ +getById()      │ +updateStatus() │+surge() │
+│                 │ +getNearby()    │ +cancel()       │ +triggerMatch() │+breakdown│
+│                 │ +updateLoc()    │ +getPending()   │                 │         │
+└────────┬────────┴────────┬────────┴────────┬────────┴────────┬────────┴────┬────┘
+         │                 │                 │                 │             │
+         ▼                 ▼                 ▼                 ▼             ▼
+┌─────────────────────────────────────────────────────────────────────────────────┐
+│                                    SERVICES                                      │
+├─────────────────────────────────────────────────────────────────────────────────┤
+│                                                                                  │
+│  ┌──────────────────┐    ┌──────────────────┐    ┌──────────────────┐          │
+│  │  GeoService      │    │  RedisService    │    │  PricingService  │          │
+│  │  ────────────    │    │  ────────────    │    │  ──────────────  │          │
+│  │ -EARTH_RADIUS    │    │ -client: Redis   │    │ -baseFare: number│          │
+│  │ +haversine()     │    │ +acquireLock()   │    │ -ratePerKm: num  │          │
+│  │ +encode()        │    │ +releaseLock()   │    │ +calculate()     │          │
+│  │ +decode()        │    │ +get/set/del()   │    │ +getSurge()      │          │
+│  │ +getBounds()     │    │ +withLock()      │    │ +getDiscount()   │          │
+│  └──────────────────┘    └──────────────────┘    └──────────────────┘          │
+│                                                                                  │
+│  ┌────────────────────────────────────────────────────────────────────────┐     │
+│  │                         MatchingService                                 │     │
+│  │  ──────────────────────────────────────────────────────────────────    │     │
+│  │  -isRunning: boolean                                                   │     │
+│  │  -interval: number                                                     │     │
+│  │  +start()  +stop()  +runMatchingCycle()  +getStatus()                 │     │
+│  │                                                                        │     │
+│  │  ┌─────────────────┐ ┌─────────────────┐ ┌─────────────────┐         │     │
+│  │  │ShareabilityServ │ │   PoolService   │ │AssignmentService│         │     │
+│  │  │ ─────────────── │ │ ─────────────── │ │ ─────────────── │         │     │
+│  │  │+buildGraph()    │ │+generatePools() │ │+assignPools()   │         │     │
+│  │  │+canShare()      │ │+optimizeRoute() │ │+scorePool()     │         │     │
+│  │  │+findCliques()   │ │+validatePool()  │ │+selectBest()    │         │     │
+│  │  └─────────────────┘ └─────────────────┘ └─────────────────┘         │     │
+│  └────────────────────────────────────────────────────────────────────────┘     │
+│                                                                                  │
+└─────────────────────────────────────────────────────────────────────────────────┘
+         │                 │                 │                 │             
+         ▼                 ▼                 ▼                 ▼             
+┌─────────────────────────────────────────────────────────────────────────────────┐
+│                                     MODELS                                       │
+├─────────────────┬─────────────────┬─────────────────┬───────────────────────────┤
+│ PassengerModel  │ CabModel        │ RideRequestModel│ PoolGroupModel            │
+│ ──────────────  │ ──────────────  │ ────────────────│ ──────────────            │
+│ +id: UUID       │ +id: UUID       │ +id: UUID       │ +id: UUID                 │
+│ +name: string   │ +driverName     │ +passengerId    │ +cabId: UUID              │
+│ +phone: string  │ +driverPhone    │ +pickup: Point  │ +status: PoolStatus       │
+│ +email: string  │ +licensePlate   │ +dropoff: Point │ +optimizedRoute: Point[]  │
+│ +createdAt      │ +location: Point│ +status         │ +totalDistance: number    │
+│                 │ +totalSeats     │ +passengerCount │ +members: PoolMember[]    │
+│ +create()       │ +luggageCapacity│ +luggageCount   │                           │
+│ +findById()     │ +status         │ +maxDetour      │ +create()                 │
+│ +findByPhone()  │ +version        │ +version        │ +findById()               │
+│                 │                 │                 │ +addMember()              │
+│                 │ +create()       │ +create()       │ +updateStatus()           │
+│                 │ +findAvailable()│ +findPending()  │ +removeMember()           │
+│                 │ +findNearby()   │ +updateStatus() │                           │
+│                 │ +updateLocation │ +cancel()       │                           │
+└─────────────────┴─────────────────┴─────────────────┴───────────────────────────┘
+         │                 │                 │                 │
+         ▼                 ▼                 ▼                 ▼
+┌─────────────────────────────────────────────────────────────────────────────────┐
+│                              DATA LAYER                                          │
+├─────────────────────────────────────┬───────────────────────────────────────────┤
+│         PostgreSQL + PostGIS        │              Redis                         │
+│  ─────────────────────────────────  │  ───────────────────────────────────────  │
+│  • passengers table                 │  • Distributed locks (SETNX)              │
+│  • cabs table (with GIST index)     │  • Surge cache                            │
+│  • ride_requests table              │  • Session data                           │
+│  • pool_groups table                │  • Rate limiting counters                 │
+│  • pool_members table               │                                           │
+└─────────────────────────────────────┴───────────────────────────────────────────┘
+```
+
+### Design Patterns Used
+
+| Pattern | Where Used | Purpose |
+|---------|------------|---------|
+| **Repository Pattern** | All Model classes (`PassengerModel`, `CabModel`, etc.) | Abstracts database operations, provides clean data access interface, enables easy testing with mocks |
+| **Service Layer Pattern** | `MatchingService`, `PricingService`, `GeoService` | Encapsulates business logic separate from controllers, promotes reusability |
+| **Strategy Pattern** | `PricingService` (surge calculation) | Allows different pricing strategies (surge, discount) to be applied dynamically |
+| **Singleton Pattern** | `RedisService`, Database connection pool | Ensures single instance of expensive resources (connections) across the application |
+| **Facade Pattern** | `MatchingService` orchestrating `ShareabilityService`, `PoolService`, `AssignmentService` | Provides simplified interface to complex matching subsystem |
+| **Observer Pattern** | Matching engine cycle triggering pool updates | Decouples request creation from pool assignment notifications |
+| **Template Method Pattern** | Base validation in controllers | Defines skeleton of request validation, letting subclasses override specific steps |
+| **Builder Pattern** | Pool creation with multiple optional parameters | Constructs complex `PoolGroup` objects step by step |
+| **Unit of Work Pattern** | Database transactions in pool assignment | Maintains list of affected objects and coordinates writing out changes atomically |
+| **Optimistic Locking Pattern** | Version fields on `Cab` and `RideRequest` | Prevents lost updates in concurrent scenarios without blocking reads |
+
+### Class Relationships
+
+```
+┌─────────────┐         ┌─────────────┐
+│  Passenger  │ 1     * │ RideRequest │
+│             │─────────│             │
+└─────────────┘         └──────┬──────┘
+                               │ *
+                               │
+                               │ 1
+                        ┌──────┴──────┐
+                        │ PoolMember  │
+                        │             │
+                        └──────┬──────┘
+                               │ *
+                               │
+                               │ 1
+┌─────────────┐         ┌──────┴──────┐
+│    Cab      │ 1     * │  PoolGroup  │
+│             │─────────│             │
+└─────────────┘         └─────────────┘
+
+Legend:
+  1 ──── * : One-to-Many relationship
+  1 ──── 1 : One-to-One relationship
+```
+
+### Key Interfaces
+
+```typescript
+// Core domain interfaces
+interface IPassenger {
+  id: string;
+  name: string;
+  phone: string;
+  email?: string;
+}
+
+interface ICab {
+  id: string;
+  driverName: string;
+  location: Point;
+  totalSeats: number;
+  luggageCapacity: number;
+  status: CabStatus;
+  version: number;
+}
+
+interface IRideRequest {
+  id: string;
+  passengerId: string;
+  pickup: Point;
+  dropoff: Point;
+  passengerCount: number;
+  luggageCount: number;
+  maxDetourTolerance: number;
+  status: RequestStatus;
+  version: number;
+}
+
+interface IPoolGroup {
+  id: string;
+  cabId: string;
+  status: PoolStatus;
+  optimizedRoute: Point[];
+  members: IPoolMember[];
+}
+
+// Service interfaces
+interface IMatchingService {
+  start(): void;
+  stop(): void;
+  runMatchingCycle(): Promise;
+  getStatus(): MatchingStatus;
+}
+
+interface IPricingService {
+  calculateFare(distance: number, poolSize: number): PriceBreakdown;
+  getSurgeMultiplier(): Promise;
+  getPoolDiscount(poolSize: number): number;
+}
+
+interface ILockService {
+  acquireLock(key: string, ttl: number): Promise;
+  releaseLock(key: string): Promise;
+  withLock(key: string, fn: () => Promise): Promise;
+}
+```
+
+
 ## Database Schema
 ```
 passengers (id, name, phone, email)
