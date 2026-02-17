@@ -1,0 +1,1234 @@
+openapi: 3.0.3
+info:
+  title: Airport Ride Pooling API
+  description: |
+    Smart Airport Ride Pooling Backend System that groups passengers into shared cabs while optimizing routes and pricing.
+    
+    ## Features
+    - Group passengers into shared cabs
+    - Respect luggage and seat constraints
+    - Minimize total travel deviation
+    - Ensure no passenger exceeds detour tolerance
+    - Handle real-time cancellations
+    - Dynamic pricing with surge and pool discounts
+    
+    ## Algorithm
+    Uses a simplified Alonso-Mora approach for ride-pooling optimization:
+    1. Build shareability graph between requests
+    2. Generate feasible pools respecting constraints
+    3. Assign pools to cabs using greedy optimization
+    4. Calculate individual prices with pool discounts
+  version: 1.0.0
+  contact:
+    name: API Support
+
+servers:
+  - url: http://localhost:3000/api
+    description: Local development server
+
+tags:
+  - name: Passengers
+    description: Passenger management
+  - name: Cabs
+    description: Cab/vehicle management
+  - name: Ride Requests
+    description: Ride request operations
+  - name: Pools
+    description: Pool group management and matching
+  - name: Pricing
+    description: Pricing and fare estimation
+
+paths:
+  /health:
+    get:
+      summary: Health check
+      description: Check if the API is running
+      responses:
+        '200':
+          description: API is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  message:
+                    type: string
+                    example: Airport Ride Pooling API is running
+                  timestamp:
+                    type: string
+                    format: date-time
+
+  /passengers:
+    post:
+      tags:
+        - Passengers
+      summary: Create a new passenger
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePassenger'
+      responses:
+        '201':
+          description: Passenger created successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PassengerResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: Phone number already registered
+    get:
+      tags:
+        - Passengers
+      summary: Get all passengers
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: List of passengers
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Passenger'
+                  limit:
+                    type: integer
+                  offset:
+                    type: integer
+
+  /passengers/{id}:
+    get:
+      tags:
+        - Passengers
+      summary: Get passenger by ID
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Passenger found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PassengerResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /cabs:
+    post:
+      tags:
+        - Cabs
+      summary: Register a new cab
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCab'
+      responses:
+        '201':
+          description: Cab created successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CabResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+    get:
+      tags:
+        - Cabs
+      summary: Get all cabs
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: List of cabs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Cab'
+
+  /cabs/available:
+    get:
+      tags:
+        - Cabs
+      summary: Get all available cabs
+      responses:
+        '200':
+          description: List of available cabs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Cab'
+                  count:
+                    type: integer
+
+  /cabs/nearby:
+    get:
+      tags:
+        - Cabs
+      summary: Find nearby available cabs
+      parameters:
+        - name: lat
+          in: query
+          required: true
+          schema:
+            type: number
+            format: double
+          description: Latitude
+        - name: lng
+          in: query
+          required: true
+          schema:
+            type: number
+            format: double
+          description: Longitude
+        - name: radius
+          in: query
+          schema:
+            type: number
+            default: 5
+          description: Search radius in kilometers
+      responses:
+        '200':
+          description: List of nearby cabs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Cab'
+                  count:
+                    type: integer
+
+  /cabs/{id}:
+    get:
+      tags:
+        - Cabs
+      summary: Get cab by ID
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Cab found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CabResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /cabs/{id}/location:
+    patch:
+      tags:
+        - Cabs
+      summary: Update cab location
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateLocation'
+      responses:
+        '200':
+          description: Location updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CabResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /cabs/{id}/status:
+    patch:
+      tags:
+        - Cabs
+      summary: Update cab status
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - status
+              properties:
+                status:
+                  type: string
+                  enum: [available, en_route, busy, offline]
+      responses:
+        '200':
+          description: Status updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CabResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /ride-requests:
+    post:
+      tags:
+        - Ride Requests
+      summary: Create a new ride request
+      description: Creates a ride request that will be matched with other requests in the next matching cycle
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRideRequest'
+      responses:
+        '201':
+          description: Ride request created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RideRequestResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: Passenger not found
+    get:
+      tags:
+        - Ride Requests
+      summary: Get all ride requests
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: List of ride requests
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RideRequest'
+
+  /ride-requests/pending:
+    get:
+      tags:
+        - Ride Requests
+      summary: Get all pending ride requests
+      responses:
+        '200':
+          description: List of pending requests
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RideRequest'
+                  count:
+                    type: integer
+
+  /ride-requests/passenger/{passengerId}:
+    get:
+      tags:
+        - Ride Requests
+      summary: Get ride requests by passenger
+      parameters:
+        - name: passengerId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: List of passenger's ride requests
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RideRequest'
+
+  /ride-requests/{id}:
+    get:
+      tags:
+        - Ride Requests
+      summary: Get ride request by ID
+      description: Returns ride request with pool information if matched
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Ride request found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      rideRequest:
+                        $ref: '#/components/schemas/RideRequest'
+                      poolInfo:
+                        $ref: '#/components/schemas/PoolInfo'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /ride-requests/{id}/cancel:
+    post:
+      tags:
+        - Ride Requests
+      summary: Cancel a ride request
+      description: Cancels a ride request and handles pool reorganization if already matched
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+                  example: Changed plans
+      responses:
+        '200':
+          description: Request cancelled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      requestId:
+                        type: string
+                      refundAmount:
+                        type: number
+        '400':
+          description: Cannot cancel completed or already cancelled request
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '423':
+          description: Request is being processed
+
+  /pools/status:
+    get:
+      tags:
+        - Pools
+      summary: Get matching engine status
+      responses:
+        '200':
+          description: Matching status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      isRunning:
+                        type: boolean
+                      pendingRequests:
+                        type: integer
+                      matchedRequests:
+                        type: integer
+                      availableCabs:
+                        type: integer
+
+  /pools/trigger-matching:
+    post:
+      tags:
+        - Pools
+      summary: Manually trigger matching cycle
+      description: Triggers an immediate matching cycle instead of waiting for the interval
+      responses:
+        '200':
+          description: Matching completed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      assignmentsCount:
+                        type: integer
+                      unmatchedCount:
+                        type: integer
+                      timestamp:
+                        type: string
+                        format: date-time
+
+  /pools/{id}:
+    get:
+      tags:
+        - Pools
+      summary: Get pool group by ID
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Pool group found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      poolGroup:
+                        $ref: '#/components/schemas/PoolGroup'
+                      cab:
+                        $ref: '#/components/schemas/Cab'
+                      members:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/PoolMember'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /pools/{id}/status:
+    patch:
+      tags:
+        - Pools
+      summary: Update pool status
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - status
+              properties:
+                status:
+                  type: string
+                  enum: [confirmed, in_progress, completed, cancelled]
+      responses:
+        '200':
+          description: Status updated
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Concurrent modification conflict
+
+  /pools/cab/{cabId}:
+    get:
+      tags:
+        - Pools
+      summary: Get pools by cab
+      parameters:
+        - name: cabId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: List of pools for cab
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PoolGroup'
+
+  /pricing/estimate:
+    post:
+      tags:
+        - Pricing
+      summary: Get price estimate
+      description: Returns both pooled and non-pooled price estimates
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PriceEstimateRequest'
+      responses:
+        '200':
+          description: Price estimate
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      pooled:
+                        $ref: '#/components/schemas/PriceEstimate'
+                      nonPooled:
+                        $ref: '#/components/schemas/PriceEstimate'
+                      savings:
+                        type: number
+                        example: 45.50
+                      savingsPercentage:
+                        type: number
+                        example: 15.5
+
+  /pricing/surge:
+    get:
+      tags:
+        - Pricing
+      summary: Get current surge multiplier
+      responses:
+        '200':
+          description: Current surge
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      surgeMultiplier:
+                        type: number
+                        example: 1.25
+                      timestamp:
+                        type: string
+                        format: date-time
+
+  /pricing/breakdown:
+    post:
+      tags:
+        - Pricing
+      summary: Get detailed fare breakdown
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                distanceKm:
+                  type: number
+                  example: 15
+                surgeMultiplier:
+                  type: number
+                  example: 1.2
+                poolSize:
+                  type: integer
+                  example: 3
+                detourPercentage:
+                  type: number
+                  example: 0.15
+      responses:
+        '200':
+          description: Fare breakdown
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FareBreakdown'
+
+  /pricing/analytics:
+    get:
+      tags:
+        - Pricing
+      summary: Get pricing analytics
+      parameters:
+        - name: startDate
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: endDate
+          in: query
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: Pricing analytics
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      totalRides:
+                        type: integer
+                      averagePrice:
+                        type: number
+                      averageSurge:
+                        type: number
+                      averageDiscount:
+                        type: number
+                      totalRevenue:
+                        type: number
+
+components:
+  schemas:
+    CreatePassenger:
+      type: object
+      required:
+        - name
+        - phone
+      properties:
+        name:
+          type: string
+          minLength: 2
+          example: John Doe
+        phone:
+          type: string
+          minLength: 10
+          example: "9876543210"
+        email:
+          type: string
+          format: email
+          example: john@example.com
+
+    Passenger:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        phone:
+          type: string
+        email:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateCab:
+      type: object
+      required:
+        - driverName
+        - driverPhone
+        - licensePlate
+        - currentLat
+        - currentLng
+      properties:
+        driverName:
+          type: string
+          example: Raj Kumar
+        driverPhone:
+          type: string
+          example: "9876543211"
+        licensePlate:
+          type: string
+          example: MH12AB1234
+        currentLat:
+          type: number
+          format: double
+          minimum: -90
+          maximum: 90
+          example: 19.0896
+        currentLng:
+          type: number
+          format: double
+          minimum: -180
+          maximum: 180
+          example: 72.8656
+        totalSeats:
+          type: integer
+          default: 4
+          example: 4
+        luggageCapacity:
+          type: integer
+          default: 6
+          example: 6
+
+    Cab:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        driverName:
+          type: string
+        driverPhone:
+          type: string
+        licensePlate:
+          type: string
+        currentLat:
+          type: number
+        currentLng:
+          type: number
+        totalSeats:
+          type: integer
+        availableSeats:
+          type: integer
+        luggageCapacity:
+          type: integer
+        availableLuggageSpace:
+          type: integer
+        status:
+          type: string
+          enum: [available, en_route, busy, offline]
+        geohash:
+          type: string
+        version:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    UpdateLocation:
+      type: object
+      required:
+        - currentLat
+        - currentLng
+      properties:
+        currentLat:
+          type: number
+          format: double
+          example: 19.0896
+        currentLng:
+          type: number
+          format: double
+          example: 72.8656
+
+    CreateRideRequest:
+      type: object
+      required:
+        - passengerId
+        - pickupLat
+        - pickupLng
+        - dropoffLat
+        - dropoffLng
+      properties:
+        passengerId:
+          type: string
+          format: uuid
+        pickupLat:
+          type: number
+          format: double
+          example: 19.0896
+        pickupLng:
+          type: number
+          format: double
+          example: 72.8656
+        pickupAddress:
+          type: string
+          example: Mumbai Airport T2
+        dropoffLat:
+          type: number
+          format: double
+          example: 19.0760
+        dropoffLng:
+          type: number
+          format: double
+          example: 72.8777
+        dropoffAddress:
+          type: string
+          example: Bandra Kurla Complex
+        passengerCount:
+          type: integer
+          default: 1
+          minimum: 1
+          maximum: 4
+        luggageCount:
+          type: integer
+          default: 1
+          minimum: 0
+          maximum: 6
+        maxDetourTolerance:
+          type: number
+          default: 0.3
+          minimum: 0
+          maximum: 1
+          description: Maximum acceptable detour as a fraction (0.3 = 30%)
+
+    RideRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        passengerId:
+          type: string
+          format: uuid
+        pickupLat:
+          type: number
+        pickupLng:
+          type: number
+        pickupAddress:
+          type: string
+        dropoffLat:
+          type: number
+        dropoffLng:
+          type: number
+        dropoffAddress:
+          type: string
+        passengerCount:
+          type: integer
+        luggageCount:
+          type: integer
+        maxDetourTolerance:
+          type: number
+        directDistanceKm:
+          type: number
+        status:
+          type: string
+          enum: [pending, matched, in_progress, completed, cancelled]
+        createdAt:
+          type: string
+          format: date-time
+        matchedAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: string
+          format: date-time
+        cancelledAt:
+          type: string
+          format: date-time
+        version:
+          type: integer
+
+    PoolGroup:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        cabId:
+          type: string
+          format: uuid
+        totalPassengers:
+          type: integer
+        totalLuggage:
+          type: integer
+        totalDistanceKm:
+          type: number
+        optimizedRoute:
+          type: array
+          items:
+            $ref: '#/components/schemas/RouteStop'
+        status:
+          type: string
+          enum: [forming, confirmed, in_progress, completed, cancelled]
+        createdAt:
+          type: string
+          format: date-time
+        confirmedAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: string
+          format: date-time
+        version:
+          type: integer
+
+    RouteStop:
+      type: object
+      properties:
+        type:
+          type: string
+          enum: [pickup, dropoff]
+        requestId:
+          type: string
+          format: uuid
+        lat:
+          type: number
+        lng:
+          type: number
+        order:
+          type: integer
+        estimatedTime:
+          type: string
+          format: date-time
+
+    PoolMember:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        poolGroupId:
+          type: string
+          format: uuid
+        rideRequestId:
+          type: string
+          format: uuid
+        pickupOrder:
+          type: integer
+        dropoffOrder:
+          type: integer
+        actualDistanceKm:
+          type: number
+        detourPercentage:
+          type: number
+        basePrice:
+          type: number
+        surgeMultiplier:
+          type: number
+        poolDiscount:
+          type: number
+        finalPrice:
+          type: number
+        request:
+          $ref: '#/components/schemas/RideRequest'
+
+    PoolInfo:
+      type: object
+      properties:
+        poolGroup:
+          $ref: '#/components/schemas/PoolGroup'
+        cab:
+          $ref: '#/components/schemas/Cab'
+        memberCount:
+          type: integer
+        pricing:
+          type: object
+          properties:
+            basePrice:
+              type: number
+            surgeMultiplier:
+              type: number
+            poolDiscount:
+              type: number
+            finalPrice:
+              type: number
+        pickupOrder:
+          type: integer
+        dropoffOrder:
+          type: integer
+
+    PriceEstimateRequest:
+      type: object
+      required:
+        - pickupLat
+        - pickupLng
+        - dropoffLat
+        - dropoffLng
+      properties:
+        pickupLat:
+          type: number
+          format: double
+          example: 19.0896
+        pickupLng:
+          type: number
+          format: double
+          example: 72.8656
+        dropoffLat:
+          type: number
+          format: double
+          example: 19.0760
+        dropoffLng:
+          type: number
+          format: double
+          example: 72.8777
+        passengerCount:
+          type: integer
+          default: 1
+
+    PriceEstimate:
+      type: object
+      properties:
+        basePrice:
+          type: number
+          example: 50
+        distanceCharge:
+          type: number
+          example: 120
+        surgeMultiplier:
+          type: number
+          example: 1.2
+        surgeAmount:
+          type: number
+          example: 34
+        poolDiscount:
+          type: number
+          example: 0.1
+        discountAmount:
+          type: number
+          example: 20.4
+        detourCompensation:
+          type: number
+          example: 0
+        finalPrice:
+          type: number
+          example: 183.6
+        currency:
+          type: string
+          example: INR
+
+    FareBreakdown:
+      type: object
+      properties:
+        baseFare:
+          type: number
+        distanceCharge:
+          type: number
+        subtotal:
+          type: number
+        surgeAmount:
+          type: number
+        poolDiscount:
+          type: number
+        discountAmount:
+          type: number
+        detourCompensation:
+          type: number
+        finalFare:
+          type: number
+        perKmRate:
+          type: number
+
+    PassengerResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          $ref: '#/components/schemas/Passenger'
+
+    CabResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          $ref: '#/components/schemas/Cab'
+
+    RideRequestResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          $ref: '#/components/schemas/RideRequest'
+        message:
+          type: string
+
+    Error:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: false
+        error:
+          type: string
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        default: 50
+        maximum: 100
+
+    Offset:
+      name: offset
+      in: query
+      schema:
+        type: integer
+        default: 0
+
+  responses:
+    BadRequest:
+      description: Bad request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
